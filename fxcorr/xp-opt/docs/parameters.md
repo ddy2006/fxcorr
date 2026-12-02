@@ -52,6 +52,9 @@ p419-n0）见 `results/README.md` 环境二/三。
 扩展全靠 `station`，P=4 以上并行效率掉到 0.60 以下；xpp 到 P=8 仍有 0.87
 （xmac 近线性 26.8→5.7 s）。`read` 列 ≤2 s，可忽略。同型机 p419-n0
 （11-16）的 xp1 139.81、xpp P=8 18.57 与此在 ±8% 内，`.part` md5 相同。
+2026-12-02 在 h04r3n05 复测（xp/xpp 全 P、共 64 run）：各档 wall 与此表
+差 −0.6%～−4.4%，`.part`/`pcal.bin`/PCAL 文本与 xp 逐字节一致
+（`results/README.md` 环境四）。
 
 ## 选择规则
 

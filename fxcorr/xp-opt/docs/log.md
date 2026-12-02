@@ -478,3 +478,37 @@ P=1 40.03→38.73，wacc 从 0.35–0.43 降到 0.13–0.22。
   `results-detail/20261119-p419n1/`；矩阵脚本
   `~/p419-wd/{gen_streams,sanity,matrix_p419v2}.sh`（本地副本
   `fxcorr-scratch/xp-opt/scripts/20261119-p419/`）。
+
+## 2026-12-02 p419 复测（h04r3n05，全 P × `.part`/pcal.bin/PCAL 对拍）
+
+目的：复测 P=1/2/4/8，并把逐字节对拍从 `.part` 扩到 `pcal.bin` 与
+PCAL 文本。
+
+环境：`ssh p419-n1` → 计算节点 `h04r3n05`（数组作业 23496704 的预留
+节点；30 核、`Cpus_allowed=0-22,24-30`、123 GiB；无 docker，宿主
+二进制 + `env.sh`）。二进制 md5：xp `cdc239d0…`、xpp `109bfdfd…`
+（11-19 构建）；本轮用 `rsync --checksum` 对比本地 HEAD 的
+`applications/fxcorr-xpp` 与 `libraries/fxcorrcommon`，除目录时间戳外
+零差异，故不重建。
+
+准备与数据：`~/p419-wd/workdir-4st-b1024ms`（4 站 × 8 ds、4 组、
+batch 00000001）；fengine 32 个 `stream.bin` 已在（11-19 生成）。
+
+矩阵：xp 与 xpp 各 P=1/2/4/8 × g=0..3 × 2 轮 = 64 run；两侧统一
+`taskset 0..P-1` + `OMP_PROC_BIND=close OMP_PLACES=cores`。脚本
+`~/p419-wd/matrix_p419_20261202.sh`（本地副本
+`fxcorr-scratch/xp-opt/scripts/20261202-p419/`），产物
+`~/p419-matrix-20261202/`，已同步 `results-detail/20261202-p419n1/`。
+
+结果：
+
+- 64 次运行全部 `rc=0`。
+- `.part`：每组 16 次运行 md5 唯一，且与 11-19 p419 逐位相同
+  （g0 `c6ee3ece…`、g1 `7872b32c…`、g2 `e78e011c…`、g3 `1437332…`）。
+- `pcal.bin`：fengine 内 32 个文件，按文件名比较，xp/xpp × 全部 P ×
+  两轮 md5 唯一相同；每次运行记录的产物数均为 32。
+- PCAL 文本：4 组共 32 个文件，按文件名比较，所有运行 md5 唯一相同；
+  每次运行写本组 8 个。
+- 性能：xpp P=8 wall 19.31 s（相对 xp1 7.17×）；与 11-19 各档差
+  −0.6%～−4.4%；RSS xp 398 MiB、xpp 234 MiB。完整表见
+  `results/README.md` 环境四。
