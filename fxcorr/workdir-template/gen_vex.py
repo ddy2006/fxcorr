@@ -46,12 +46,13 @@ BASE = 't25362-base'
 
 # 站池：(新站名, 模板站名, 模板 site/antenna 名, 新 site/antenna 名)。
 # 第 1、2 条是 4 站变体的既有派生站；其余按需取前 N-2 条生成任意站数
-# （上限 18 = BA/S6 + 各 8 个派生站）。站坐标与频段照抄模板站。
+# （上限 24 = BA/S6 + 各 11 个派生站；S6 已被模板站占用，S 系跳过 S6）。
+# 站坐标与频段照抄模板站。
 def build_station_pool():
 	pool = []
-	b_names = ['BX', 'BY', 'BZ', 'B1', 'B2', 'B3', 'B4', 'B5']
-	s_names = ['SX', 'SY', 'SZ', 'S1', 'S2', 'S3', 'S4', 'S5']
-	for i in range(16):
+	b_names = ['BX', 'BY', 'BZ', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8']
+	s_names = ['SX', 'SY', 'SZ', 'S1', 'S2', 'S3', 'S4', 'S5', 'S7', 'S8', 'S9']
+	for i in range(22):
 		if i % 2 == 0:
 			pool.append((b_names[i // 2], 'BA', 'BOSSCHA', 'BOSSCHA%d' % (i // 2 + 2)))
 		else:

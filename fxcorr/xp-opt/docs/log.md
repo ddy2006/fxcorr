@@ -512,3 +512,128 @@ batch 00000001）；fengine 32 个 `stream.bin` 已在（11-19 生成）。
 - 性能：xpp P=8 wall 19.31 s（相对 xp1 7.17×）；与 11-19 各档差
   −0.6%～−4.4%；RSS xp 398 MiB、xpp 234 MiB。完整表见
   `results/README.md` 环境四。
+
+## 2026-12-23 24 站 g=0 初步 profile（P=1/4/16）+ tmpfs 容量估算
+
+**性质**：初步测试（非正式、每档 1 轮、临时 run 在
+`scratch/results/20261223-p24omp{1,4,16}-g0-xpp/`，不写 `results/`）。
+
+条件：`ssh difx`（gjnode5）；`workdir-24st-b1024ms-n3`，batch `00000001`，
+ds 组 0（24 站 × 2 ds = 48 ds，276 baseline × 4 pol = 1104，200 subints、
+1.024 s）；镜像 `fxcorr/fxcorr:latest`；`run_xpp.sh -j P -g 0`（绑核 close +
+cpuset `0..P-1`/mems 0），`FXCORR_XPP_PROF=1`。
+
+准备：该 workdir 原无 `fengine/`，先用 `fxcorr-fp` 生成 batch `00000001` 全部
+192 个 `stream.bin`（24 站 × 8 ds；容器内并发 32，约 3 s，共 24 GB = 每个
+133,371,292 B）；`prepare_workdir.sh` 建实验 workdir
+`xp-opt/workdir/workdir-24st-b1024ms-n3`。
+
+阶段耗时（s，括号为占 wall；`FXCORR_TIMING_BRIEF`）：
+
+| P | wall | station | read | zero | xmac | wacc | uvshift | addsub |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 517.24 | 215.64 (41.7%) | 1.73 | 1.92 | 283.27 (54.8%) | 10.69 | 1.66 | 1.21 |
+| 4 | 226.36 | 53.94 (23.8%) | 1.74 | 1.88 | 160.12 (70.7%) | 4.82 | 1.53 | 1.19 |
+| 16 | 72.73 | 14.86 (20.4%) | 1.78 | 2.31 | 47.46 (65.2%) | 2.55 | 1.31 | 1.32 |
+
+- 加速比（相对 P=1）：station 4.00×、14.5×；xmac 1.77×、5.97×；
+  wacc 2.22×、4.19×；总 wall 2.29×、7.11×。user 512 → 745 → 907 s
+  （增量来自 xmac 并行争用）。
+- station 内部（STPROF，三档 CPU 总和基本不变，≈195 s process）：
+  P=1 process 188.43、reduce 12.36、collect 14.18、setup 0.17、tail 0.25；
+  P=16 process 194.99、reduce 12.26、collect 18.48、setup 0.20、tail 0.36。
+- 与 4 站口径的比例：station 24 站/4 站 = 6.8×（工作量 6×）；xmac = 45×
+  （基线数 276/6 = 46×），吻合。**24 站规模下 xmac 成为主导瓶颈**（P=16 占
+  65%，16 线程仅 6× 扩展）；station 扩展接近线性（14.5×）；其内部 87% 仍是
+  process。
+- 产物：`vis-parts/00000001/ds0.part` 10,119,168 B，md5
+  `a82f9b8c0ecf3c30640b4ae74150015d`（本轮未跑 xp 参照，未做 md5 对拍）。
+
+### 流水线场景的 tmpfs 占用估算（xpp 输入）
+
+- **xpp 运行期自身不写 tmpfs**：宿主 `/dev/shm`、`/tmp`（tmpfs）每 0.2 s 采样
+  峰值均为 **0**；`/run` 恒 36 MB、`/proc/meminfo Shmem` 恒 151 MB（基线）。
+- **tmpfs 占用来自 xpp 的输入数据**（fengine 的 `stream.bin`）：单组（48 ds）
+  48 × 133,371,292 B = 6,401,822,016 B = **5.96 GiB**；整批 4 组（192 ds）=
+  25,607,288,064 B = **23.85 GiB**。
+- fengine 内另有 `pcal.bin`（xpp 幂等写回，与输入同目录）：48 × 83,754 B =
+  3.83 MiB/组，整批 15.3 MiB。
+
+| 流水线形态 | tmpfs 数据占用 |
+|---|---|
+| 每 batch 4 条记录（ds 组）逐条处理、每组用完即删 | **5.96 GiB**（1 组） |
+| 同上，fp 写下一组与 xpp 读当前组两级流水 | **11.9 GiB**（2 组） |
+| 4 条记录并发 / 整批 fengine 常驻 tmpfs | **23.85 GiB**（+ pcal 15.3 MiB） |
+
+- 进程内存另计（占 DRAM、非 tmpfs）：每任务 RSS 1.5 GiB（P=1/4/16 相同），
+  4 条记录并发 ≈ 6 GiB。
+- 输出 `.part` 写 `vis-parts/`（默认共享盘，不在 tmpfs）：9.65 MiB/组；
+  仅当 vis-parts 也挂 tmpfs 时才需另加（4 组 38.6 MiB，可忽略）。
+- fp 生成 `stream.bin` 写入 fengine 也是同一体量（生成即占 tmpfs）。
+
+原始脚本/采样：远端 `xp-opt/scratch/24st-prof-20261223/`
+（`run_all.sh`、`analyze.py`、`tmpfs-omp*.tsv`、`run-omp*.log`）。
+
+## 2026-12-23 xmac OpenMP 并行实现分析与优化方案（24 站口径）
+
+背景：同一批数据（24 站 g=0，P=1/4/16）的实测 xmac 为 283.27 / 160.12 /
+47.46 s（相对 P=1 扩展 1.77× / 5.97×），P=16 时占 wall 65%，已成为主导
+瓶颈；station 已近线性（14.5×）。
+
+### 现有并行实现（`applications/fxcorr-xpp/src/xmac.cpp`）
+
+- **任务构造**（`xmacBatchRange`，`:352-426`）：先按 `f`（freq）× `x`
+  （xmac stride 段）生成 `fxpasses`（含 `baseoffset`）；非脉冲星分支展开成
+  `fxtasks = (fx, baseline j, 极化积 p)`，每个任务拥有 `threadcrosscorrs`
+  中独立的累加段（`offset`，长 `xmacstridelength` = 128 `cf32` = 1 KB）。
+  24 站 g=0：1 个 pass × 276 基线 × 4 极化积 = **1104 个任务**。
+- **并行区**（`:432`）：`#pragma omp parallel for schedule(static)`，连续
+  分块；每线程约 69 个任务（P=16）。
+- **任务体**（`:435-476`）：`fftloop0..fftloop1` × `fftsubloop`（10 个
+  buffered FFT），每块 `vectorConj_cf32(vis2 → 线程私有 conjbuf)` +
+  `vectorAddProduct_cf32(vis1, conjbuf → threadcrosscorrs[offset])`，128 通道。
+  数据来自 `MemReader::spectra()`（Mode 谱槽）。
+- **位一致约束**：每任务累加段独占、块序 `fftloop→fftsubloop` 递增，
+  加法顺序与串行一致；因此只在 (baseline, pol) 粒度并行。
+- **脉冲星分支**（`:481-606`）：只并行 `fxpasses`（`bins` 为共享 scratch），
+  本数据（`PULSAR BINNING: FALSE`）不触发。
+- **调用形态**（`main.cpp:2376-2407`）：`.calc` 的 `UVSHIFT INTERVAL (NS):
+  2000000000`（2 s）≫ subint 5.12 ms → 每 subint 只调 1 次
+  `xmacBatchPeriod(0, 128)`（1280 块）；`accumulateWeights`（`xmac.cpp:664`）
+  按 1104 个 `wdescs` 并行，但 `main.cpp:2381-2385` 每 fftloop 调一次
+  （每 subint 128 个并行区、全批 25,600 个）；`uvshiftAndAverage`（`:725`）
+  `collapse(2)` 遍历 32×276（多数 freq 未 used 空转）；station 阶段
+  （`main.cpp:2355`）按 48 个活跃 ds 并行。
+- 数据参数：`BW = 32 MHz`、`nchan = 128`、`NSAMP` → `ffttime = 4 µs`、
+  `blockspersend = 1280`、`blockns = 4000 ns`、`numBufferedFFTs = 10`、
+  `fftloops = 128`、`xmacstridelength = 128`。
+
+### 扩展性瓶颈分析
+
+- 任务数与负载均衡不是问题：1104 个等长任务，static 均分。
+- **读放大**：每 subint 的谱实际只有 48 ds × 1.31 MB = 62.9 MB，但 1104 个
+  任务各读 2 个 ds 的 1.31 MB = 2.89 GB → 约 **46× 重复读**，多线程争抢
+  同一份 L3/内存数据；user 时间随 P 膨胀（512 → 745 → 907 s）与此一致
+  （也可能叠加 powersave 降频，待实测频率确认）。
+- 每块中间流量：读 vis1 1 KB + 读 vis2 1 KB + 写 conjbuf 1 KB + 读 conjbuf
+  1 KB + 读改写 acc 1 KB ≈ 5–6 KB/块；单线程约 7.8 ns/复数元素
+  （~20+ 周期），偏高。
+- wacc 的 25,600 个小并行区（每次只累加 10 个块），wacc 扩展仅 4.2×；
+  uvshift 1.66 → 1.31 s 几乎不随线程扩展（`collapse(2)` 大量空转）。
+
+### 优化方案（按性价比；位一致 = 保持 `.part` 与 xp 逐字节一致）
+
+| # | 改动 | 位一致 | 预期 |
+|---|---|---|---|
+| 1 | **合并同一 baseline 的 4 个极化积任务**：一个任务读 X1,X2,Y1,Y2 各一次、conj 各一次，算 4 个 offset；任务数 1104→276（P=16 仍 17/线程） | 是（各 acc 加法顺序不变） | 读流量与 conj 减半，xmac 时间大幅下降 |
+| 2 | **融合 conj+addProduct 单循环**（`:468`/`:472` 合成一遍，不落 conjbuf） | 是（每元素公式不变） | 省 2 KB/块与一次循环，−10~25% |
+| 3 | **任务按共享 ds 重排**（`fxtasks` 按 ds1 分组排序，同线程连续任务复用同一 ds 谱） | 是 | 提高 L1/L2/L3 局部性，改善扩展性 |
+| 4 | **wacc 合并并行区**：`accumulateWeights` 一次处理整个 period 的所有 fftloop（每 wd 内 fl→fftsubloop 顺序不变） | 是 | 25,600 个并行区 → 200 个，wacc 2.55 s 可大降 |
+| 5 | **通道子段拆分**（128 ch 拆 4×32，任务数 ×4=4416） | 是 | 并行度提升为主，负载更细；收益有限 |
+| 6 | **fftloop 维度并行 + 每线程私有累加器 + 归约** | **否**（浮点加法顺序变，破坏 `.part` 逐字节判据） | 并行度 ×128，但需接受位不一致 |
+| 7 | **跨 subint 流水**：station(s+1) 与 xmac(s) 重叠（双缓冲） | 是（仅调度） | P=16 的 14.9 + 47.5 s 串行变重叠，wall 理论 ~−20~25%，改动大 |
+| 8 | **放宽 P 到 32/48 验证**（单 NUMA node 96 核，任务 1104 足够） | — | 继续降 → 线程不足；持平 → 带宽/缓存墙 |
+| 9 | 检查 `genericConj_32fc`/`genericAddProduct_32fc` 的 SSE2 向量化（objdump），必要时 `__restrict`/显式 SIMD | 视实现 | 若仍是标量，收益大 |
+
+最快见效：1 + 2 + 4（均为位一致改动，共同压低每块访存与并行区开销）；
+其次 3 与 7；6 是唯一能突破加法顺序约束的路线，但会改变 `.part` md5。
