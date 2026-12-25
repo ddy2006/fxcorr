@@ -2368,9 +2368,9 @@ int main(int argc, char **argv)
 
 		// XMAC + uvshift/average, batched exactly like core.cpp:786-1057.
 		// 2026-11-15 loop interchange: one pass-outer parallel region per
-		// uvshift period (xmacBatchPeriod), then accumulateWeights for the
-		// period's fftloops in order.  Per-pass accumulator addition order
-		// is unchanged, so results stay bit-identical.
+		// uvshift period (xmacBatchPeriod), then one accumulateWeights call
+		// for the whole period.  Per-pass accumulator addition order is
+		// unchanged, so results stay bit-identical.
 		int xcblockcount = 0, xcshiftcount = 0;
 		int xcstart = 0;	// first fftloop of the current uvshift period
 		auto xmacPeriod = [&](int fl0, int fl1, int nblocks) {
@@ -2378,11 +2378,8 @@ int main(int argc, char **argv)
 				StageTimer tx;
 				xmac.xmacBatchPeriod(fl0, fl1, readers, 0);
 				g_tt_xmac += STAGE_LAP(tx, "xmac");
-				for(int fl=fl0; fl<fl1; fl++)
-				{
-					xmac.accumulateWeights(fl, readers);
-					g_tt_wacc += STAGE_LAP(tx, "wacc");
-				}
+				xmac.accumulateWeights(fl0, fl1, readers);
+				g_tt_wacc += STAGE_LAP(tx, "wacc");
 			}
 			double nsoffset = (xcshiftcount*maxxcblocks + ((double)nblocks)/2.0)*blockns;
 			StageTimer tu;

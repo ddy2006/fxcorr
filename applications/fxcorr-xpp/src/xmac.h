@@ -54,8 +54,13 @@ public:
 	 */
 	void xmacBatchPeriod(int fftloop0, int fftloop1, const std::vector<std::vector<SpReader *> > &readers, Polyco *currentpolyco);
 
-	/** Accumulate this batch's baseline weights (core.cpp:1005-1052, non-pulsar only). */
-	void accumulateWeights(int fftloop, const std::vector<std::vector<SpReader *> > &readers);
+	/**
+	 * Accumulate the baseline weights of a contiguous fftloop range
+	 * (core.cpp:1005-1052, non-pulsar only) in one parallel region: each
+	 * descriptor's accumulator still sees additions in (fftloop, fftsubloop)
+	 * order, so the sums are bit-identical to repeated single-fftloop calls.
+	 */
+	void accumulateWeights(int fftloop0, int fftloop1, const std::vector<std::vector<SpReader *> > &readers);
 
 	/**
 	 * Average threadcrosscorrs (with pulsar bin expansion, spectral

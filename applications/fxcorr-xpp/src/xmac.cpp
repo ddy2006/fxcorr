@@ -390,15 +390,22 @@ void XmacEngine::xmacBatchRange(int fftloop0, int fftloop1, const vector<vector<
 
 	// A single ds group has as many xMAC passes as its recorded frequencies
 	// (one for the mini configuration), so the pass loop cannot occupy more
-	// than one thread.  Split every pass into (baseline, pol product) tasks
-	// instead: each task owns a disjoint slice of threadcrosscorrs (the
-	// offset is precomputed by replaying the same resultindex accumulation)
-	// and still adds in (fftloop, fftsubloop) order, so every accumulator is
-	// bit-identical to the serial form.  conjbuf stays a per-thread copy.
-	// Pulsar binning keeps the pass-parallel loop below: its bins array is
-	// shared scratch.
-	struct FXTask { int fx, j, p; long long offset; };
+	// than one thread.  Split every pass into one task per (pass, baseline)
+	// instead: all pol products of a baseline read their bands together, so
+	// each band spectrum is loaded once per block instead of once per
+	// product, and the products still add in (fftloop, fftsubloop) order, so
+	// every accumulator is bit-identical to the serial form.  Each task owns
+	// a disjoint slice of threadcrosscorrs (the offset is precomputed by
+	// replaying the same resultindex accumulation).  Pulsar binning keeps
+	// the pass-parallel loop below: its bins array is shared scratch.
+	struct FXTask { int fx, j, npp, prodstart; long long offset; };
+	struct FXProdInfo
+	{
+		const cf32 *sp1; int nch1;
+		const cf32 *sp2; int nch2;
+	};
 	std::vector<FXTask> fxtasks;
+	std::vector<FXProdInfo> fxprodinfo;
 	if(!pulsarbin)
 	{
 		for(int fx=0;fx<(int)fxpasses.size();fx++)
@@ -411,13 +418,19 @@ void XmacEngine::xmacBatchRange(int fftloop0, int fftloop1, const vector<vector<
 				if(localfreqindex >= 0)
 				{
 					int npp = config->getBNumPolProducts(configindex, j, localfreqindex);
-					if(baselineActive(j))
+					if(baselineActive(j) && npp > 0)
 					{
+						int ds1index = config->getBOrderedDataStream1Index(configindex, j);
+						int ds2index = config->getBOrderedDataStream2Index(configindex, j);
+						FXTask task = {fx, j, npp, (int)fxprodinfo.size(), ri};
 						for(int p=0;p<npp;p++)
 						{
-							FXTask task = {fx, j, p, ri + (long long)p*xmacstridelength};
-							fxtasks.push_back(task);
+							const SpReader *r1 = readers[ds1index][config->getBDataStream1BandIndex(configindex, j, localfreqindex, p)];
+							const SpReader *r2 = readers[ds2index][config->getBDataStream2BandIndex(configindex, j, localfreqindex, p)];
+							FXProdInfo info = {r1->spectra(), r1->numChannels(), r2->spectra(), r2->numChannels()};
+							fxprodinfo.push_back(info);
 						}
+						fxtasks.push_back(task);
 					}
 					ri += (long long)npp*xmacstridelength;
 				}
@@ -434,25 +447,11 @@ void XmacEngine::xmacBatchRange(int fftloop0, int fftloop1, const vector<vector<
 		{
 			const FXTask &task = fxtasks[t];
 			const FXPass &pass = fxpasses[task.fx];
-			int f = pass.f;
 			int xmacstart = pass.xmacstart;
 			int xmacstrideremain = pass.xmacstrideremain;
-			int j = task.j;
-			int p = task.p;
-			int localfreqindex = config->getBLocalFreqIndex(configindex, j, f);
-			int ds1index = config->getBOrderedDataStream1Index(configindex, j);
-			int ds2index = config->getBOrderedDataStream2Index(configindex, j);
-			int band1 = config->getBDataStream1BandIndex(configindex, j, localfreqindex, p);
-			int band2 = config->getBDataStream2BandIndex(configindex, j, localfreqindex, p);
-			const SpReader *r1 = readers[ds1index][band1];
-			const SpReader *r2 = readers[ds2index][band2];
-			cf32 *myconjbuf = conjbuf[omp_get_thread_num()];
-			// spectra()/numChannels() are virtual: hoist them out of the
-			// fftloop (they are constant for this task's readers)
-			const cf32 *sp1 = r1->spectra();
-			int nch1 = r1->numChannels();
-			const cf32 *sp2 = r2->spectra();
-			int nch2 = r2->numChannels();
+			int npp = task.npp;
+			const FXProdInfo *pi = &fxprodinfo[task.prodstart];
+			cf32 *accbase = &(threadcrosscorrs[task.offset]);
 
 			for(int fftloop=fftloop0; fftloop<fftloop1; fftloop++)
 			{
@@ -462,16 +461,23 @@ void XmacEngine::xmacBatchRange(int fftloop0, int fftloop1, const vector<vector<
 					if(i >= blockspersend)
 						break; //may not have to fully complete last fftloop
 
-					const cf32 *vis1 = sp1 + (long long)i*nch1 + xmacstart;
-					const cf32 *vis2 = sp2 + (long long)i*nch2 + xmacstart;
-
-					int status = vectorConj_cf32(vis2, myconjbuf, xmacstrideremain);
-					if(status != vecNoErr)
-						cerr << "Error conjugating vis2, baseline " << j << ", status " << status << endl;
-
-					status = vectorAddProduct_cf32(vis1, myconjbuf, &(threadcrosscorrs[task.offset]), xmacstrideremain);
-					if(status != vecNoErr)
-						cerr << "Error trying to xmac baseline " << j << " frequency " << localfreqindex << " polarisation product " << p << ", status " << status << endl;
+					for(int p=0;p<npp;p++)
+					{
+						const cf32 *vis1 = pi[p].sp1 + (long long)i*pi[p].nch1 + xmacstart;
+						const cf32 *vis2 = pi[p].sp2 + (long long)i*pi[p].nch2 + xmacstart;
+						cf32 *acc = accbase + (long long)p*xmacstridelength;
+						// fused conj+addProduct: element for element with the
+						// conj-then-multiply path (the sign flip is exact, so
+						// a.re*b.re + a.im*b.im rounds like a.re*conj.re -
+						// a.im*conj.im) but without the conjbuf round trip
+						for(int k=0;k<xmacstrideremain;k++)
+						{
+							f32 ar = vis1[k].re, ai = vis1[k].im;
+							f32 br = vis2[k].re, bi = vis2[k].im;
+							acc[k].re += ar*br + ai*bi;
+							acc[k].im += ai*br - ar*bi;
+						}
+					}
 				}
 			}
 		}
@@ -623,7 +629,7 @@ void XmacEngine::xmacBatchRange(int fftloop0, int fftloop1, const vector<vector<
 
 // same -O3 rationale as xmacBatch above (element-wise loops, SSE2 baseline)
 __attribute__((optimize("O3")))
-void XmacEngine::accumulateWeights(int fftloop, const vector<vector<SpReader *> > &readers)
+void XmacEngine::accumulateWeights(int fftloop0, int fftloop1, const vector<vector<SpReader *> > &readers)
 {
 	if(pulsarbin)
 		return; // weights are updated inside the XMAC pulsar branch (core.cpp:924/945/954)
@@ -633,7 +639,7 @@ void XmacEngine::accumulateWeights(int fftloop, const vector<vector<SpReader *> 
 	// x 10 buffered FFTs per call).  Parallelizing over descriptors gives
 	// many more tasks than the 96-baseline loop, and each accumulator
 	// (baselineweight[f][0][j][p]) still only sees additions in ascending
-	// fftsubloop order, so the sums are bit-identical.
+	// (fftloop, fftsubloop) order, so the sums are bit-identical.
 	if(wdescs.empty())
 	{
 		for(int j=0;j<numbaselines;j++)
@@ -661,19 +667,26 @@ void XmacEngine::accumulateWeights(int fftloop, const vector<vector<SpReader *> 
 		}
 	}
 
+	// one parallel region per uvshift period: the per-fftloop calls used to
+	// open one region each (128 per subint, 25,600 per batch)
 	#pragma omp parallel for schedule(static)
 	for(int t=0;t<(int)wdescs.size();t++)
 	{
 		const WDesc &wd = wdescs[t];
-		for(int fftsubloop=0;fftsubloop<numBufferedFFTs;fftsubloop++)
+		const f32 *w1 = readers[wd.ds1][wd.rb1]->weights();
+		const f32 *w2 = readers[wd.ds2][wd.rb2]->weights();
+		f32 w = baselineweight[wd.f][0][wd.j][wd.p];
+		for(int fftloop=fftloop0; fftloop<fftloop1; fftloop++)
 		{
-			int i = fftloop*numBufferedFFTs + fftsubloop;
-			if(i >= blockspersend)
-				break;
-			f32 weight1 = readers[wd.ds1][wd.rb1]->weights()[i];
-			f32 weight2 = readers[wd.ds2][wd.rb2]->weights()[i];
-			baselineweight[wd.f][0][wd.j][wd.p] += weight1*weight2;
+			for(int fftsubloop=0;fftsubloop<numBufferedFFTs;fftsubloop++)
+			{
+				int i = fftloop*numBufferedFFTs + fftsubloop;
+				if(i >= blockspersend)
+					break;
+				w += w1[i]*w2[i];
+			}
 		}
+		baselineweight[wd.f][0][wd.j][wd.p] = w;
 	}
 }
 
